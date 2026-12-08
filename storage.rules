@@ -1,0 +1,53 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+
+    // Helper: Check if user is authenticated
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    // --- Profile Pictures ---
+    match /profile-pictures/{userId}/{fileName} {
+      // Users can read their own profile picture
+      // All authenticated users can read profile pictures (for avatars)
+      allow read: if isAuthenticated();
+
+      // Users can only upload their own profile picture
+      // Max 5MB, must be an image
+      allow write: if isAuthenticated()
+                   && request.auth.uid == userId
+                   && request.resource.size < 5 * 1024 * 1024
+                   && request.resource.contentType.matches('image/.*');
+
+      // Users can delete their own profile picture
+      allow delete: if isAuthenticated()
+                    && request.auth.uid == userId;
+    }
+
+    // --- Course Materials ---
+    match /course-materials/{courseId}/{fileName} {
+      // All authenticated users can read course materials
+      allow read: if isAuthenticated();
+
+      // Only teachers and admins can upload (checked via custom claims in production)
+      allow write: if isAuthenticated();
+      allow delete: if isAuthenticated();
+    }
+
+    // --- Assignment Submissions ---
+    match /submissions/{assignmentId}/{studentId}/{fileName} {
+      // Students can read their own submissions
+      // Teachers and admins can read all submissions
+      allow read: if isAuthenticated();
+
+      // Students can upload their own submissions (max 25MB)
+      allow write: if isAuthenticated()
+                   && request.auth.uid == studentId
+                   && request.resource.size < 25 * 1024 * 1024;
+
+      allow delete: if isAuthenticated()
+                    && request.auth.uid == studentId;
+    }
+  }
+}

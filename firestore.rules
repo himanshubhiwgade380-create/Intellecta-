@@ -1,0 +1,216 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    
+
+    // --- Helper Functions ---
+
+    // Check if the request is from an authenticated user
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    // Check if the authenticated user matches the document
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    // Get the user's role from their user document
+    function getUserRole() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role;
+    }
+
+    // Check if the user has a specific role
+    function hasRole(role) {
+      return isAuthenticated() && getUserRole() == role;
+    }
+
+    // Check if the user is any kind of admin (college_admin OR system_admin)
+    function isAnyAdmin() {
+      return isAuthenticated() && (getUserRole() == 'college_admin' || getUserRole() == 'system_admin');
+    }
+
+    // Check if the user is specifically a system admin
+    function isSystemAdmin() {
+      return hasRole('system_admin');
+    }
+
+    // Check if the user is specifically a college admin
+    function isCollegeAdmin() {
+      return hasRole('college_admin');
+    }
+
+    // --- Identifier Map Collection ---
+    // Used for student/worker number → email lookups
+    match /identifier_map/{identifierId} {
+      // Registration and number-based login both need to read this mapping
+      // before a Firebase Auth session exists.
+      allow read: if true;
+
+      // Only the user themselves can create their mapping (during registration)
+      // Cloud Functions can also create mappings via Admin SDK (bypasses rules)
+      allow create: if isAuthenticated()
+                    && request.resource.data.uid == request.auth.uid;
+
+      // Only system admins can update or delete mappings
+      allow update, delete: if isSystemAdmin();
+    }
+
+    // --- Users Collection ---
+    match /users/{userId} {
+      // Users can read their own document
+      // Teachers can read student documents
+      // Any admin can read all user documents
+      allow read: if isOwner(userId)
+                  || isAnyAdmin()
+                  || (hasRole('teacher') && resource.data.role == 'student');
+
+      // Users can create their own document during registration
+      allow create: if isOwner(userId);
+
+      // Users can update their own profile, but NOT their role, identifiers, or active status
+      // Admins can update any user
+      allow update: if (isOwner(userId)
+                    && !request.resource.data.diff(resource.data).affectedKeys()
+                        .hasAny(['role', 'studentNumber', 'workerNumber', 'isActive']))
+                    || isAnyAdmin();
+
+      // Only system admins can delete user documents
+      allow delete: if isSystemAdmin();
+    }
+
+    // --- Courses Collection ---
+    match /courses/{courseId} {
+      // All authenticated users can read courses
+      allow read: if isAuthenticated();
+
+      // Admins and teachers can create/update courses
+      allow create, update: if isAnyAdmin() || hasRole('teacher');
+
+      // Only admins can delete courses
+      allow delete: if isAnyAdmin();
+    }
+
+    // --- Classes Collection ---
+    match /classes/{classId} {
+      allow read: if isAuthenticated();
+      allow create, update: if isAnyAdmin() || hasRole('teacher');
+      allow delete: if isAnyAdmin();
+    }
+
+    // --- Assignments Collection ---
+    match /assignments/{assignmentId} {
+      allow read: if isAuthenticated();
+      allow create, update: if isAnyAdmin() || hasRole('teacher');
+      allow delete: if isAnyAdmin() || hasRole('teacher');
+    }
+
+    // --- Grades Collection ---
+    match /grades/{gradeId} {
+      // Students can read their own grades
+      // Teachers and admins can read all grades
+      allow read: if isAuthenticated()
+                  && (resource.data.studentId == request.auth.uid
+                      || hasRole('teacher')
+                      || isAnyAdmin());
+
+      // Only teachers and admins can create/update grades
+      allow create, update: if hasRole('teacher') || isAnyAdmin();
+      allow delete: if isAnyAdmin();
+    }
+
+    // --- Attendance Collection ---
+    match /attendance/{recordId} {
+      allow read: if isAuthenticated();
+      allow create, update: if hasRole('teacher') || isAnyAdmin();
+      allow delete: if isAnyAdmin();
+    }
+
+    // --- Notifications Collection ---
+    match /notifications/{notificationId} {
+      allow read: if isAuthenticated()
+                  && resource.data.recipientId == request.auth.uid;
+      allow create: if isAuthenticated();
+      allow update: if isAuthenticated()
+                    && resource.data.recipientId == request.auth.uid;
+      allow delete: if isAuthenticated()
+                    && resource.data.recipientId == request.auth.uid;
+    }
+
+    // --- Staff Profiles Collection ---
+    match /staff/{staffId} {
+      allow read: if isAuthenticated()
+                  && (isOwner(staffId) || isAnyAdmin() || hasRole('teacher') || hasRole('student'));
+
+      allow create, update: if isAnyAdmin();
+
+      allow delete: if isSystemAdmin();
+    }
+
+    // --- Subjects Collection ---
+    match /subjects/{subjectId} {
+      allow read: if isAuthenticated();
+
+      allow create, update: if isAnyAdmin();
+
+      allow delete: if isSystemAdmin();
+    }
+
+    // --- Teacher-Subject Mapping Collection ---
+    match /teacherSubjects/{mappingId} {
+      allow read: if isAuthenticated();
+
+      allow create, update, delete: if isAnyAdmin();
+    }
+
+    // --- Timetable Collection ---
+    match /timetable/{timetableId} {
+      allow read: if isAuthenticated();
+
+      allow create, update: if isAnyAdmin() || hasRole('teacher');
+
+      allow delete: if isAnyAdmin();
+    }
+
+    // --- Student Doubts Collection ---
+    match /doubts/{doubtId} {
+      allow read: if isAuthenticated()
+                  && (resource.data.studentUid == request.auth.uid
+                      || resource.data.teacherUid == request.auth.uid
+                      || isAnyAdmin());
+
+      allow create: if hasRole('student');
+
+      allow update: if isAnyAdmin()
+                    || (isAuthenticated()
+                        && (resource.data.teacherUid == request.auth.uid
+                            || resource.data.studentUid == request.auth.uid));
+
+      allow delete: if isAnyAdmin();
+    }
+
+    // --- Doubt Replies Collection ---
+    match /doubtReplies/{replyId} {
+      allow read: if isAuthenticated();
+
+      allow create: if hasRole('student') || hasRole('teacher') || isAnyAdmin();
+
+      allow update, delete: if isAnyAdmin()
+                            || (isAuthenticated()
+                                && resource.data.authorUid == request.auth.uid);
+    }
+
+    match /colleges/{collegeId} {
+      allow read: if isAuthenticated();
+      allow create, update, delete: if isSystemAdmin();
+    }
+
+    match /systemHealth/{serviceId} {
+      allow read: if isAuthenticated();
+      allow create, update, delete: if isSystemAdmin();
+    }
+  }
+}
+
+
